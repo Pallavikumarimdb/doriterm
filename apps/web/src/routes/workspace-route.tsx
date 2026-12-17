@@ -20,6 +20,7 @@ import { restoreMembership } from "../mesh/membership-lifecycle.ts";
 import { useBrowserMembership, useMembershipFailure } from "../mesh/membership-state.ts";
 
 import { preloadable } from "./preloadable.tsx";
+import { UpdateBanner } from "../update/update-banner.tsx";
 
 const workspace = preloadable(() => import("../workspace/workspace.tsx").then((module) => module.Workspace));
 const Workspace = workspace.Component;
@@ -131,9 +132,14 @@ export function WorkspaceRoute() {
     );
   }
 
+  const launchBanner = (
+    <UpdateBanner className="fixed inset-x-0 top-(--safe-top) z-30 pl-(--titlebar-inset-start,0.75rem) [-webkit-app-region:no-drag]" />
+  );
+
   if (state.phase === "host-failed")
     return (
       <>
+        {launchBanner}
         <HostStartFailed failure={state.failure} />
         {notices}
       </>
@@ -142,6 +148,7 @@ export function WorkspaceRoute() {
   if (state.phase === "unconfigured")
     return (
       <>
+        {launchBanner}
         <FirstRun offline={!online} />
         {notices}
       </>
@@ -153,6 +160,7 @@ export function WorkspaceRoute() {
   );
   return (
     <>
+      {launchBanner}
       <main className="grid min-h-dvh place-items-center p-6">
         <div className="flex w-full max-w-md flex-col gap-4">
           {offline ? (
