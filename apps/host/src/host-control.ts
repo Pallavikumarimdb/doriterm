@@ -1,8 +1,13 @@
 import type { MeshStatus } from "@doriface/protocol";
+import type { AuditLog } from "./audit/audit-log.ts";
 import { listenControl } from "./control.ts";
 import type { e2eeDeps } from "./host-e2ee.ts";
 import type { HostPush } from "./push/host-push.ts";
 import type { RelayUsage } from "./relay/relay-usage.ts";
+import type { PairOffers } from "./pair-surface.ts";
+
+/** How long the desktop app's `pair-offer` lives (#2805, LEAD read): it is redeemed at once, so two minutes is ample. */
+export const APP_PAIR_OFFER_TTL_MS = 2 * 60 * 1000;
 import { pendingToWire } from "./state/pairing.ts";
 import type { HostTelemetrySurface } from "./telemetry/host-telemetry.ts";
 
@@ -19,62 +24,89 @@ export function openControl(
   /** Reloads or forgets host telemetry state on demand over `host.sock`. */
   telemetry?: HostTelemetrySurface,
   usage?: Pick<RelayUsage, "status">,
+  audit?: Pick<AuditLog, "status">,
+  /** The offers the app's own `/v1/pair` opens, for `pair-offer` (#2805). */
+  pair?: Pick<PairOffers, "open">,
 ) {
-  return listenControl(stateDir, async (request, closed, confirm) => {
-    switch (request.op) {
-      case "devices-changed":
-        e2ee.hostMesh.sweepRoster();
-        push?.prune();
-        return e2ee.sessions.closeRevoked();
-      case "mcp-changed":
-        return e2ee.sessions.closeRevoked();
-      case "mcp-status":
-        return { sessions: e2ee.sessions.mcpSessions() };
-      case "mesh-changed":
-        e2ee.sync.changed();
-        meshJoined?.();
-        push?.prune();
-        return e2ee.sessions.closeRevoked();
-      case "pair":
-        return pendingToWire(await e2ee.hostMesh.pairDevice());
-      case "mesh-pair":
-        return pendingToWire(await e2ee.hostMesh.pair(request.auto));
-      case "mesh-pending":
-        return e2ee.hostMesh.pending.next(closed);
-      case "mesh-approve":
-        return { decided: e2ee.hostMesh.pending.decide(request.nonce, request.approve, request.code) };
-      case "mesh-join": {
-        const joined = await e2ee.hostMesh.join(request, confirm);
-        meshJoined?.();
-        return joined;
+  return listenControl(
+    stateDir,
+    async (request, closed, confirm) => {
+      switch (request.op) {
+        case "audit-status":
+          return audit?.status() ?? null;
+        case "devices-changed":
+          e2ee.hostMesh.sweepRoster();
+          push?.prune();
+          return e2ee.sessions.closeRevoked();
+        case "mcp-changed":
+          return e2ee.sessions.closeRevoked();
+        case "mcp-status":
+          return { sessions: e2ee.sessions.mcpSessions() };
+        case "mesh-changed":
+          e2ee.sync.changed();
+          meshJoined?.();
+          push?.prune();
+          return e2ee.sessions.closeRevoked();
+        case "pair":
+          return pendingToWire(await e2ee.hostMesh.pairDevice());
+        // The answer the loopback `POST /v1/pair` gives the app that runs the host: a pending offer with its link, so the
+        // desktop app on a machine whose host runs as a service pairs with it as a device (#2805, ruling C). It never
+        // receives the host's client token; the pairing makes it a listed, revocable device.
+        case "pair-offer": {
+          if (pair === undefined) return { state: "none" };
+          // Short-lived (LEAD read on #4078): the desktop app redeems it at once, and the offer is single-use as every
+          // device offer is. Each one is logged without its link or code.
+          const answer = await pair.open(false, APP_PAIR_OFFER_TTL_MS);
+          const expires = answer.state === "pending" ? new Date(answer.offer.expiresAt).toISOString() : answer.state;
+          e2ee.log(`control: pair-offer opened a single-use device offer for the desktop app (expires ${expires})`);
+          return answer;
+        }
+        case "mesh-pair":
+          return pendingToWire(await e2ee.hostMesh.pair(request.auto));
+        case "mesh-pending":
+          return e2ee.hostMesh.pending.next(closed);
+        case "mesh-approve":
+          return { decided: e2ee.hostMesh.pending.decide(request.nonce, request.approve, request.code) };
+        case "mesh-join": {
+          const joined = await e2ee.hostMesh.join(request, confirm);
+          meshJoined?.();
+          return joined;
+        }
+        case "relay-usage":
+          return usage?.status(e2ee) ?? null;
+        case "mesh-status": {
+          const unreadable = e2ee.mesh.unreadable();
+          return (await meshStatus?.()) ?? (unreadable === undefined ? null : { unreadable });
+        }
+        case "mesh-revoke":
+          return e2ee.meshCommands.revoke(request);
+        case "mesh-rename":
+          return e2ee.meshCommands.rename(request);
+        case "skill-changed":
+          skillChanged?.();
+          return { refreshed: skillChanged !== undefined };
+        case "telemetry-changed":
+          return telemetry === undefined ? { updated: false } : telemetry.reload();
+        case "telemetry-forget":
+          return telemetry === undefined
+            ? {
+                kind: "forgotten",
+                hadInstallId: false,
+                purgedQueueCount: 0,
+                remoteScheduled: false,
+                localAction: "none",
+              }
+            : telemetry.forget({
+                rotate: request.rotate,
+                localOnly: request.localOnly,
+                endpoint: request.endpoint,
+              });
+        case "mesh-leave":
+          return request.preview === true ? e2ee.meshCommands.leavePreview() : e2ee.meshCommands.leave(request.expect);
       }
-      case "relay-usage":
-        return usage?.status(e2ee) ?? null;
-      case "mesh-status": {
-        const unreadable = e2ee.mesh.unreadable();
-        return (await meshStatus?.()) ?? (unreadable === undefined ? null : { unreadable });
-      }
-      case "mesh-revoke":
-        return e2ee.meshCommands.revoke(request);
-      case "mesh-rename":
-        return e2ee.meshCommands.rename(request);
-      case "skill-changed":
-        skillChanged?.();
-        return { refreshed: skillChanged !== undefined };
-      case "telemetry-changed":
-        return telemetry === undefined ? { updated: false } : telemetry.reload();
-      case "telemetry-forget":
-        return telemetry === undefined
-          ? { kind: "forgotten", hadInstallId: false, purgedQueueCount: 0, remoteScheduled: false, localAction: "none" }
-          : telemetry.forget({
-              rotate: request.rotate,
-              localOnly: request.localOnly,
-              endpoint: request.endpoint,
-            });
-      case "mesh-leave":
-        return request.preview === true ? e2ee.meshCommands.leavePreview() : e2ee.meshCommands.leave(request.expect);
-    }
-  });
+    },
+    { log: e2ee.log },
+  );
 }
 
 /**
@@ -90,6 +122,8 @@ export function openHostControl(
   writers: { readonly skillChanged?: (() => void) | undefined; readonly startIfInMesh: () => void },
   telemetry?: HostTelemetrySurface,
   usage?: Pick<RelayUsage, "status">,
+  audit?: Pick<AuditLog, "status">,
+  pair?: Pick<PairOffers, "open">,
 ): ReturnType<typeof openControl> | undefined {
   if (stateDir === undefined || e2ee === undefined) return undefined;
   const status =
@@ -100,7 +134,18 @@ export function openHostControl(
           return meshStatus();
         };
   try {
-    return openControl(stateDir, e2ee, status, push, writers.skillChanged, writers.startIfInMesh, telemetry, usage);
+    return openControl(
+      stateDir,
+      e2ee,
+      status,
+      push,
+      writers.skillChanged,
+      writers.startIfInMesh,
+      telemetry,
+      usage,
+      audit,
+      pair,
+    );
   } catch (error) {
     throw new Error(`cannot open the control socket that devices revoke uses: ${String(error)}`, { cause: error });
   }

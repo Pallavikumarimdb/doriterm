@@ -378,6 +378,11 @@ export interface LocalHostFailure {
   readonly searched?: readonly string[];
   /** The host's own output, for a Details disclosure; never its usage text. */
   readonly details: string;
+  /**
+   * For `already-running`: the device offer of the host already running as a service on this computer (#2805), which
+   * the page pairs with as a device instead of starting a second host.
+   */
+  readonly offer?: PairOffer;
 }
 
 /** A release the updater downloaded and staged: Restart to update installs it. */
@@ -434,7 +439,7 @@ export interface DorifaceBridge
   extends CoreUpdateBridge, LocalFilesBridge, OpenPathBridge, MeshJoinBridge, MeshRevokeBridge, TelemetryBridge {
   readonly version: string;
   /** The mesh vault keyholder in the main process; its answers carry handles, never a key. */
-  readonly vaultKeyholder: { call(request: unknown): Promise<unknown> };
+  readonly vaultKeyholder: { call(request: unknown): Promise<unknown>; context(input: unknown): Promise<void> };
   /** Browser panes; absent in a shell built before them. */
   readonly browser?: BrowserBridge;
   readonly platform: DesktopPlatform;

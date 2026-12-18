@@ -2,6 +2,96 @@
 
 ## Unreleased
 
+## v0.1.92 - 2026-12-18
+
+### Machine mesh
+
+- The mesh vault keeps the key it first saw for each member. If a member's vault key later changes, your devices keep
+  sealing to the old one until you confirm the new key in the desktop app, which shows short fingerprints of both.
+  Revoking the member and adding it again starts over. (#4094)
+
+### Web app
+
+- When a member's vault key change is waiting, Settings says so and the web app keeps using the old key until a
+  desktop confirms it. (#4094)
+
+### Connections
+
+- A machine that stays connected to the relay but stops answering no longer makes the app redial it every few seconds:
+  its redials now back off the way they do for an offline machine. (#4097)
+- Reconnecting to the relay opens one connection instead of three: the app reuses the route that answered fastest last
+  time on the same network, and races all three again when that route fails or the network changes. (#4100)
+
+## v0.1.91 - 2026-12-18
+
+### Web app
+
+- An agent's waiting card no longer shows a bare prompt sign such as `>` as the agent's question, or output above a
+  framed input box. (#4055)
+
+### Desktop window
+
+- The desktop app opens on a machine where the host already runs as a service (installed with the install line)
+  without failing with "another doriface-host is already running" and without starting a second host: it pairs with
+  that host as a device, so it shows in that host's devices list and can be revoked there. The app never receives the
+  host's client token, and quitting the app leaves the service running. (#4078)
+
+### Host install
+
+- The host takes control requests on its socket (pairing, revoking devices, mesh changes) only from its own user: a
+  process of another user that reaches the socket is refused and logged, and the host no longer starts in a state
+  folder that other users can open. (#4079)
+
+### CI
+
+- A push to dev cancels the From zero run of the dev head it supersedes instead of waiting behind it, and the merge of a
+  release pull request always finishes its own run. (#4090)
+
+## v0.1.90 - 2026-12-18
+
+### Terminal
+
+- A terminal reopened over a slow link no longer scrolls through its history from the top when its first output is late to arrive. (#4085)
+- New tab's menu stays open when a terminal you just started finishes connecting while the menu is open. (#4061)
+
+### Security
+
+- In the desktop app, only the app itself decides which devices receive the key that opens your saved keys. A page
+  script can no longer have it sealed to a device of its own, and the app keeps the vault only for a mesh this
+  computer's host belongs to, or one you confirm in its own dialog. (#4075)
+
+## v0.1.89 - 2026-12-17
+
+### Reliability
+
+- Nothing changes for users: this release is v0.1.88 rebuilt with a test-only fix. (#4073)
+
+### CI
+
+- The split write failure test counts only the split's own layout writes. (#4073)
+
+## v0.1.88 - 2026-12-17
+
+### Web app
+
+- A link drawn as a button, such as Connect a machine on the first screen, is a plain link again and no longer logs an
+  error in the browser console. (#2885)
+
+## v0.1.87 - 2026-12-17
+
+### Terminal
+
+- Terminals take less work to read a program's output before drawing it while output streams in. (#4047)
+
+## v0.1.86 - 2026-12-17
+
+### Machine mesh
+
+- Every exec, file read, write or edit, new terminal, terminal input and MCP tool call another machine or a paired
+  device makes on a host is recorded in an owner-only audit log on that host, with only the first words of the command,
+  redacted, and never its input, output, environment or file contents. `doriface-host audit status` shows where the log
+  is and whether any record could not be written. (#4031)
+
 ## v0.1.85 - 2026-12-17
 
 ### Terminal

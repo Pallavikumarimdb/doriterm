@@ -9,6 +9,7 @@ interface Fiber {
   readonly sibling: Fiber | null;
   readonly flags: number;
   readonly tag: number;
+  readonly type: unknown;
 }
 
 /**
@@ -33,13 +34,30 @@ function countRenders([frames, shownIn, waitForPaint = false]: readonly [
   let previous = new WeakSet<Fiber>();
   let current = new WeakSet<Fiber>();
   let fresh = 0;
+  // The first components a counted commit ran, kept for any commit over the limit: a whole-workspace render then names
+  // where it started (#3004).
+  let names: string[] = [];
+  const over: { readonly runs: number; readonly first: readonly string[] }[] = [];
+  Reflect.set(window, "__terminalOverRuns", over);
+  const componentName = (fiber: Fiber): string => {
+    const type = fiber.type;
+    if (typeof type === "function") return type.name || "anonymous";
+    if (typeof type === "object" && type !== null) {
+      const inner: unknown = Reflect.get(type, "render") ?? Reflect.get(type, "type");
+      if (typeof inner === "function") return inner.name || "anonymous";
+    }
+    return "?";
+  };
   const walk = (fiber: Fiber | null): number => {
     let count = 0;
     for (let f = fiber; f !== null; f = f.sibling) {
       current.add(f);
       if ([0, 11, 14, 15].includes(f.tag) && (f.flags & 1) !== 0) {
         count += 1;
-        if (!previous.has(f)) fresh += 1;
+        if (!previous.has(f)) {
+          fresh += 1;
+          names.push(componentName(f));
+        }
       }
       count += walk(f.child);
     }
@@ -52,11 +70,13 @@ function countRenders([frames, shownIn, waitForPaint = false]: readonly [
     onCommitFiberRoot: (_id: number, root: { current: Fiber }) => {
       current = new WeakSet<Fiber>();
       fresh = 0;
+      names = [];
       const ran = walk(root.current.child);
       previous = current;
       if (armed) {
         counts.push(ran);
         freshCounts.push(fresh);
+        if (fresh > 80) over.push({ runs: fresh, first: names.slice(0, 30) });
       }
     },
     onCommitFiberUnmount: () => undefined,
@@ -65,6 +85,8 @@ function countRenders([frames, shownIn, waitForPaint = false]: readonly [
   });
   const data = Object.getOwnPropertyDescriptor(MessageEvent.prototype, "data")?.get;
   if (data === undefined) throw new Error("MessageEvent.data is unavailable");
+  const root = document;
+  const thumbHeight = (): string | undefined => root.querySelector<HTMLElement>("[data-scrollbar-thumb]")?.style.height;
   const heard = new WeakSet<MessageEvent>();
   // A marker opens its window once, with the first message that carries it.
   const marked = new Set<string>();
@@ -82,8 +104,13 @@ function countRenders([frames, shownIn, waitForPaint = false]: readonly [
         const shown = `${marker}${String(Reflect.get(window, "__markerSuffix") ?? "")}`;
         const showsMarker = (): boolean =>
           [...document.querySelectorAll(shownIn)].some((node) => node.textContent?.trim() === shown);
+        // Overflow changes the thumb on every line. The store reads after paint in a separate task,
+        // so even two animation frames can finish before React commits that line (#3956).
+        const before = waitForPaint ? thumbHeight() : undefined;
         const close = (left: number): void => {
           if (left > 0) return void requestAnimationFrame(() => close(left - 1));
+          if (before !== undefined && (thumbHeight() ?? before) === before)
+            return void requestAnimationFrame(() => close(0));
           painted.push(showsMarker());
           armed = false;
         };
@@ -188,6 +215,7 @@ for (const type of ["foreground", "title"] as const) {
       painted: Reflect.get(window, "__terminalPainted"),
       retainedFlags: Reflect.get(window, "__terminalRuns"),
       runs: Reflect.get(window, "__terminalFreshRuns"),
+      over: Reflect.get(window, "__terminalOverRuns"),
     }));
     release();
     releaseFacts();
@@ -197,7 +225,10 @@ for (const type of ["foreground", "title"] as const) {
     expect(evidence.runs.length).toBeGreaterThanOrEqual(6);
     // What shows the terminal runs and nothing else: its pane (about 23 components) and its sidebar row with the row's
     // labelled actions (about 39), against about 550 when the whole shell ran (#2607).
-    expect(Math.max(...evidence.runs)).toBeLessThanOrEqual(80);
+    expect(
+      Math.max(...evidence.runs),
+      `components that ran first: ${JSON.stringify(evidence.over)}`,
+    ).toBeLessThanOrEqual(80);
   });
 }
 
@@ -221,9 +252,6 @@ test("a terminal's output runs only the components that read its scroll position
     ),
   );
   await terminal.getByRole("textbox").focus();
-  // No process, title or status event reaches the page meanwhile, and the roster's ten-second machine read, which
-  // draws the workspace again, is not sent: only the terminal's own output arrives.
-  socket.holdFromHost('"method":"event"');
   const release = socket.hold("machine.list");
   const LINES = 6;
   // First sample: output that does not change scrollback skips React scroll commits altogether (#3611).
@@ -233,6 +261,14 @@ test("a terminal's output runs only the components that read its scroll position
   );
   await page.keyboard.press("Enter");
   await expect(terminal.locator(".term-row").filter({ hasText: /^render-sampler-ready\s*$/ })).toBeVisible();
+  // Keep only this terminal's output. RPC replies and the event feed can redraw the workspace
+  // independently of the marker, even when no foreground or title changes (#3956).
+  const stream = socket
+    .sentFrames()
+    .find((frame) => frame.readUInt32LE(0) !== 0 && frame[4] === FrameKind.Data)
+    ?.toString("latin1", 0, 4);
+  if (stream === undefined) throw new Error("missing sampler stream");
+  const releaseHost = socket.holdFromHost((frame) => !frame.startsWith(stream));
   // Each trigger prints just one marker, so a later marker cannot open or close a sample still in progress.
   const sampleRange = async (start: number, end: number): Promise<void> => {
     for (let i = start; i <= end; i += 1) {
@@ -251,8 +287,8 @@ test("a terminal's output runs only the components that read its scroll position
   }));
   await page.keyboard.press("Enter");
   await expect(terminal.locator(".term-row").filter({ hasText: /^render-scrollback-ready\s*$/ })).toBeVisible();
-  // Wait for the pre-fill scrollback commit to settle before sampling per-line scrollback growth.
-  await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+  // The pre-fill has committed once the scrollbar first appears.
+  await expect(page.locator("[data-scrollbar-thumb]")).toBeVisible();
   const runsBeforeOverflow = await page.evaluate(() => (Reflect.get(window, "__terminalFreshRuns") as number[]).length);
   await sampleRange(LINES + 1, LINES * 2);
   const overflowEvidence = await page.evaluate(
@@ -264,6 +300,7 @@ test("a terminal's output runs only the components that read its scroll position
   );
   release();
   releaseFacts();
+  releaseHost();
   console.log(
     `output render evidence unchanged=${JSON.stringify(unchangedEvidence)} overflow=${JSON.stringify(overflowEvidence)}`,
   );
